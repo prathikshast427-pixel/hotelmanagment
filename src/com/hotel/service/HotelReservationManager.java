@@ -11,6 +11,7 @@ import com.hotel.exceptions.RoomUnavailableException;
 import com.hotel.model.Bill;
 import com.hotel.model.Customer;
 import com.hotel.model.Hotel;
+import com.hotel.model.IssueReport;
 import com.hotel.model.Reservation;
 import com.hotel.model.Room;
 import com.hotel.model.ServiceCharge;
@@ -30,9 +31,11 @@ public class HotelReservationManager implements ReservationOperations {
     private final Hotel hotel;
     private final Map<String, Customer> customers = new LinkedHashMap<>();
     private final Map<String, Reservation> reservations = new LinkedHashMap<>();
+    private final Map<String, IssueReport> issues = new LinkedHashMap<>();
     private final AtomicInteger customerSequence = new AtomicInteger(100);
     private final AtomicInteger bookingSequence = new AtomicInteger(1000);
     private final AtomicInteger billSequence = new AtomicInteger(5000);
+    private final AtomicInteger issueSequence = new AtomicInteger(1000);
     private final Object bookingLock = new Object();
 
     public HotelReservationManager(Hotel hotel) {
@@ -220,6 +223,31 @@ public class HotelReservationManager implements ReservationOperations {
     public List<Reservation> getAllReservations() {
         synchronized (bookingLock) {
             return Collections.unmodifiableList(new ArrayList<>(reservations.values()));
+        }
+    }
+
+    public IssueReport submitIssue(String title, String category, String priority,
+                                   String bookingId, String roomNumber, String description,
+                                   String attachmentName, String contactEmail) {
+        if (title == null || title.isBlank()) throw new IllegalArgumentException("Issue title is required.");
+        if (category == null || category.isBlank()) throw new IllegalArgumentException("Issue category is required.");
+        if (priority == null || priority.isBlank()) throw new IllegalArgumentException("Priority is required.");
+        if (description == null || description.isBlank()) throw new IllegalArgumentException("Description is required.");
+        if (contactEmail == null || !contactEmail.contains("@")) {
+            throw new IllegalArgumentException("A valid contact email is required.");
+        }
+        synchronized (bookingLock) {
+            String issueId = "ISS-" + issueSequence.incrementAndGet();
+            IssueReport report = new IssueReport(issueId, title.trim(), category.trim(), priority.trim(),
+                    bookingId, roomNumber, description.trim(), attachmentName, contactEmail.trim());
+            issues.put(issueId, report);
+            return report;
+        }
+    }
+
+    public List<IssueReport> getAllIssues() {
+        synchronized (bookingLock) {
+            return Collections.unmodifiableList(new ArrayList<>(issues.values()));
         }
     }
 

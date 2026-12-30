@@ -6,6 +6,7 @@ import com.hotel.exceptions.HotelException;
 import com.hotel.model.Bill;
 import com.hotel.model.Customer;
 import com.hotel.model.Hotel;
+import com.hotel.model.IssueReport;
 import com.hotel.model.Reservation;
 import com.hotel.model.Room;
 import com.hotel.service.HotelReservationManager;
@@ -52,6 +53,7 @@ public class WebServer {
         server.createContext("/api/checkout", this::handleCheckOut);
         server.createContext("/api/cancel", this::handleCancel);
         server.createContext("/api/concurrent-demo", this::handleConcurrentDemo);
+        server.createContext("/api/issues", this::handleSubmitIssue);
         server.setExecutor(Executors.newCachedThreadPool());
         server.start();
         System.out.println("Hotel Reservation Web UI running at http://localhost:" + port);
@@ -140,6 +142,27 @@ public class WebServer {
                 .append("\"status\":").append(q(res.getStatus().name())).append(",")
                 .append("\"statusLabel\":").append(q(res.getStatus().getDisplayName())).append(",")
                 .append("\"billInvoice\":").append(res.getFinalBill() != null ? q(res.getFinalBill().formatInvoice()) : "null")
+                .append("}");
+        }
+        json.append("],");
+
+        json.append("\"issues\":[");
+        List<IssueReport> issues = manager.getAllIssues();
+        for (int i = 0; i < issues.size(); i++) {
+            IssueReport iss = issues.get(i);
+            if (i > 0) json.append(",");
+            json.append("{")
+                .append("\"issueId\":").append(q(iss.getIssueId())).append(",")
+                .append("\"title\":").append(q(iss.getTitle())).append(",")
+                .append("\"category\":").append(q(iss.getCategory())).append(",")
+                .append("\"priority\":").append(q(iss.getPriority())).append(",")
+                .append("\"bookingId\":").append(q(iss.getBookingId())).append(",")
+                .append("\"roomNumber\":").append(q(iss.getRoomNumber())).append(",")
+                .append("\"description\":").append(q(iss.getDescription())).append(",")
+                .append("\"attachmentName\":").append(q(iss.getAttachmentName())).append(",")
+                .append("\"contactEmail\":").append(q(iss.getContactEmail())).append(",")
+                .append("\"dateReported\":").append(q(iss.getDateReported().toString())).append(",")
+                .append("\"status\":").append(q(iss.getStatus()))
                 .append("}");
         }
         json.append("]}");
@@ -290,6 +313,26 @@ public class WebServer {
         sendJson(exchange, 200, sb.toString());
     }
 
+    private void handleSubmitIssue(HttpExchange exchange) throws IOException {
+        Map<String, String> params = parseFormBody(exchange);
+        try {
+            IssueReport report = manager.submitIssue(
+                    params.get("title"),
+                    params.get("category"),
+                    params.get("priority"),
+                    params.get("bookingId"),
+                    params.get("roomNumber"),
+                    params.get("description"),
+                    params.get("attachmentName"),
+                    params.get("contactEmail")
+            );
+            sendJson(exchange, 200, "{\"ok\":true,\"issueId\":" + q(report.getIssueId()) + ",\"message\":"
+                    + q("Your issue has been submitted successfully. Issue ID: " + report.getIssueId()) + "}");
+        } catch (IllegalArgumentException e) {
+            sendJson(exchange, 400, "{\"ok\":false,\"error\":" + q(e.getMessage()) + "}");
+        }
+    }
+
     private Map<String, String> parseFormBody(HttpExchange exchange) throws IOException {
         String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
         Map<String, String> map = new HashMap<>();
@@ -408,6 +451,29 @@ public class WebServer {
     .b-Occupied { background:#dbeafe; color:#1e40af; }
     .b-UnderMaintenance { background:#fee2e2; color:#991b1b; }
 
+    .b-Low { background:#e2e8f0; color:#334155; }
+    .b-Medium { background:#fef3c7; color:#92400e; }
+    .b-High { background:#ffedd5; color:#9a3412; }
+    .b-Critical { background:#fee2e2; color:#991b1b; }
+
+    .b-Open { background:#dbeafe; color:#1e40af; }
+    .b-InProgress { background:#fef3c7; color:#92400e; }
+    .b-Resolved { background:#dcfce7; color:#166534; }
+    .b-Closed { background:#e2e8f0; color:#475569; }
+
+    .req { color:var(--err); }
+    .field-error { color:var(--err); font-size:0.78rem; margin-top:4px; display:none; }
+    .alert { padding:12px 16px; border-radius:10px; margin-bottom:16px; font-size:0.9rem; display:none; border:1px solid transparent; }
+    .alert-ok { background:#dcfce7; color:#166534; border-color:#86efac; }
+    .alert-err { background:#fee2e2; color:#991b1b; border-color:#fca5a5; }
+    textarea {
+      width:100%; padding:9px 11px; border-radius:8px; border:1px solid var(--border);
+      background:#ffffff; color:var(--text); font-size:0.9rem; resize:vertical; min-height:110px;
+    }
+    textarea:focus { outline:none; border-color:var(--accent); box-shadow:0 0 0 3px rgba(2,132,199,0.12); }
+    .form-actions { display:flex; gap:10px; flex-wrap:wrap; margin-top:16px; }
+    .form-actions .btn { margin-top:0; }
+
     .view { display:none; }
     .view.active { display:block; }
 
@@ -465,6 +531,9 @@ public class WebServer {
     <button class="nav-btn" data-view="concurrency" onclick="switchView('concurrency', this)">
       <span>⚡</span> Concurrency Test
     </button>
+    <button class="nav-btn" data-view="issues" onclick="switchView('issues', this)">
+      <span>🛠️</span> Report an Issue <span class="nav-badge" id="navIssuesCount">0</span>
+    </button>
     <div class="sidebar-footer" id="hotelAddress">Loading address...</div>
   </aside>
 
@@ -474,7 +543,10 @@ public class WebServer {
         <h2 id="viewTitle">Dashboard & Room Inventory</h2>
         <div class="sub" id="viewSub">Real-time overview of hotel rooms, statuses, and occupancy</div>
       </div>
-      <button class="btn btn-sec btn-sm" onclick="loadState()">↻ Refresh Data</button>
+      <div style="display:flex; gap:8px; align-items:center;">
+        <button class="btn btn-sec btn-sm" id="backToDashBtn" style="display:none;" onclick="goToDashboard()">← Back to Dashboard</button>
+        <button class="btn btn-sec btn-sm" onclick="loadState()">↻ Refresh Data</button>
+      </div>
     </div>
 
     <!-- VIEW 1: DASHBOARD & ROOMS -->
@@ -592,6 +664,104 @@ public class WebServer {
         <pre id="concurrentLog" style="margin-top:16px; display:none;"></pre>
       </div>
     </section>
+
+    <!-- VIEW 6: REPORT AN ISSUE -->
+    <section id="view-issues" class="view">
+      <div class="card">
+        <h3>Submit a Support Issue</h3>
+        <div id="issueBanner" class="alert"></div>
+        <form id="issueForm" onsubmit="submitIssueForm(event)" novalidate>
+          <div class="grid-2">
+            <div>
+              <label for="iTitle">Issue Title <span class="req">*</span></label>
+              <input id="iTitle" placeholder="Short description of the problem" />
+              <div class="field-error" id="errTitle">Please enter an issue title.</div>
+            </div>
+            <div>
+              <label for="iCategory">Issue Category <span class="req">*</span></label>
+              <select id="iCategory">
+                <option value="">-- Select Category --</option>
+                <option value="Room Management">Room Management</option>
+                <option value="Reservation / Booking">Reservation / Booking</option>
+                <option value="Customer Management">Customer Management</option>
+                <option value="Check-in / Check-out">Check-in / Check-out</option>
+                <option value="Billing and Payments">Billing and Payments</option>
+                <option value="Website / Technical Problem">Website / Technical Problem</option>
+                <option value="Other">Other</option>
+              </select>
+              <div class="field-error" id="errCategory">Please select an issue category.</div>
+            </div>
+            <div>
+              <label for="iPriority">Priority <span class="req">*</span></label>
+              <select id="iPriority">
+                <option value="">-- Select Priority --</option>
+                <option value="Low">Low</option>
+                <option value="Medium">Medium</option>
+                <option value="High">High</option>
+                <option value="Critical">Critical</option>
+              </select>
+              <div class="field-error" id="errPriority">Please select a priority level.</div>
+            </div>
+            <div>
+              <label for="iEmail">Contact Email <span class="req">*</span></label>
+              <input id="iEmail" type="email" placeholder="you@example.com" />
+              <div class="field-error" id="errEmail">Please enter a valid contact email address.</div>
+            </div>
+            <div>
+              <label for="iBookingId">Related Booking ID (Optional)</label>
+              <input id="iBookingId" placeholder="e.g. BKG-1001" />
+            </div>
+            <div>
+              <label for="iRoomNumber">Room Number (Optional)</label>
+              <input id="iRoomNumber" placeholder="e.g. 201" />
+            </div>
+          </div>
+
+          <label for="iDescription">Description <span class="req">*</span></label>
+          <textarea id="iDescription" placeholder="Explain the issue in detail, including steps to reproduce..."></textarea>
+          <div class="field-error" id="errDescription">Please provide a description of the issue.</div>
+
+          <label for="iAttachment">Attachment (Screenshot or Supporting Document)</label>
+          <input id="iAttachment" type="file" accept="image/*,.pdf,.doc,.docx,.txt" />
+
+          <div class="form-actions">
+            <button type="submit" class="btn">Submit Issue</button>
+            <button type="button" class="btn btn-sec" onclick="resetIssueForm()">Reset Form</button>
+            <button type="button" class="btn btn-err" onclick="cancelIssueForm()">Cancel</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="card">
+        <div class="filter-bar">
+          <h3 style="margin:0; margin-right:auto;">My Reported Issues</h3>
+          <input id="issueSearch" placeholder="Search by ID, title, room, booking..." style="width:240px;" oninput="renderIssuesTable()" />
+          <select id="issueStatusFilter" onchange="renderIssuesTable()">
+            <option value="">All Statuses</option>
+            <option value="Open">Open</option>
+            <option value="In Progress">In Progress</option>
+            <option value="Resolved">Resolved</option>
+            <option value="Closed">Closed</option>
+          </select>
+        </div>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th>Issue ID</th>
+                <th>Issue Title</th>
+                <th>Category</th>
+                <th>Priority</th>
+                <th>Date Reported</th>
+                <th>Status</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="issuesBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
   </main>
 
   <!-- Modal for Charges & Final Bill -->
@@ -615,7 +785,8 @@ const viewMeta = {
   booking: ['Search & Book Room', 'Check room availability by date and category, then allocate rooms'],
   reservations: ['Reservations & Billing', 'Manage check-in, food & additional service charges, and check-out'],
   customers: ['Customer Directory', 'Register new guests and view identification details'],
-  concurrency: ['Concurrency & Synchronization', 'Test simultaneous multithreaded reservation requests']
+  concurrency: ['Concurrency & Synchronization', 'Test simultaneous multithreaded reservation requests'],
+  issues: ['Report an Issue', 'Facing a problem? Submit an issue and our team will look into it.']
 };
 
 function switchView(name, btn) {
@@ -625,6 +796,11 @@ function switchView(name, btn) {
   if (btn) btn.classList.add('active');
   document.getElementById('viewTitle').textContent = viewMeta[name][0];
   document.getElementById('viewSub').textContent = viewMeta[name][1];
+  document.getElementById('backToDashBtn').style.display = name === 'issues' ? 'inline-block' : 'none';
+}
+
+function goToDashboard() {
+  switchView('dashboard', document.querySelector('.nav-btn'));
 }
 
 const today = new Date();
@@ -661,6 +837,8 @@ async function loadState() {
   document.getElementById('navRoomsCount').textContent = appState.rooms.length;
   document.getElementById('navResCount').textContent = appState.reservations.length;
   document.getElementById('navCustCount').textContent = appState.customers.length;
+  document.getElementById('navIssuesCount').textContent = (appState.issues || []).length;
+  renderIssuesTable();
 
   document.getElementById('kpiTotal').textContent = appState.rooms.length;
   document.getElementById('kpiAvail').textContent = appState.rooms.filter(r => r.status === 'Available').length;
@@ -844,6 +1022,121 @@ function showBillModal(bookingId, invoice) {
 
 function closeModal() {
   document.getElementById('modalBackdrop').style.display = 'none';
+}
+
+function clearIssueErrors() {
+  ['errTitle','errCategory','errPriority','errEmail','errDescription'].forEach(id => {
+    document.getElementById(id).style.display = 'none';
+  });
+}
+
+function showIssueBanner(msg, ok) {
+  const b = document.getElementById('issueBanner');
+  b.textContent = msg;
+  b.className = 'alert ' + (ok ? 'alert-ok' : 'alert-err');
+  b.style.display = 'block';
+}
+
+async function submitIssueForm(e) {
+  e.preventDefault();
+  clearIssueErrors();
+  document.getElementById('issueBanner').style.display = 'none';
+
+  const title = document.getElementById('iTitle').value.trim();
+  const category = document.getElementById('iCategory').value;
+  const priority = document.getElementById('iPriority').value;
+  const contactEmail = document.getElementById('iEmail').value.trim();
+  const bookingId = document.getElementById('iBookingId').value.trim();
+  const roomNumber = document.getElementById('iRoomNumber').value.trim();
+  const description = document.getElementById('iDescription').value.trim();
+  const fileInput = document.getElementById('iAttachment');
+
+  let valid = true;
+  if (!title) { document.getElementById('errTitle').style.display = 'block'; valid = false; }
+  if (!category) { document.getElementById('errCategory').style.display = 'block'; valid = false; }
+  if (!priority) { document.getElementById('errPriority').style.display = 'block'; valid = false; }
+  if (!contactEmail || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(contactEmail)) {
+    document.getElementById('errEmail').style.display = 'block'; valid = false;
+  }
+  if (!description) { document.getElementById('errDescription').style.display = 'block'; valid = false; }
+
+  if (!valid) {
+    showIssueBanner('Please fill in all required fields before submitting.', false);
+    return;
+  }
+
+  const attachmentName = (fileInput.files && fileInput.files[0]) ? fileInput.files[0].name : '';
+  const res = await post('/api/issues', {
+    title, category, priority, bookingId, roomNumber, description, attachmentName, contactEmail
+  });
+  if (!res.ok) {
+    showIssueBanner(res.error, false);
+    return toast(res.error, false);
+  }
+  document.getElementById('issueForm').reset();
+  showIssueBanner(res.message, true);
+  toast('Issue ' + res.issueId + ' submitted');
+  loadState();
+}
+
+function resetIssueForm() {
+  document.getElementById('issueForm').reset();
+  clearIssueErrors();
+  document.getElementById('issueBanner').style.display = 'none';
+}
+
+function cancelIssueForm() {
+  resetIssueForm();
+  goToDashboard();
+}
+
+function viewIssueDetails(issueId) {
+  const issue = (appState.issues || []).find(x => x.issueId === issueId);
+  if (!issue) return;
+  document.getElementById('modalTitle').textContent = 'Issue Details — ' + issue.issueId;
+  document.getElementById('modalBody').innerHTML = `
+    <div style="display:grid; gap:8px; font-size:0.9rem;">
+      <div><strong>Title:</strong> ${issue.title}</div>
+      <div><strong>Category:</strong> ${issue.category}</div>
+      <div><strong>Priority:</strong> <span class="badge b-${issue.priority}">${issue.priority}</span></div>
+      <div><strong>Status:</strong> <span class="badge b-${issue.status.replace(/\\s+/g,'')}">${issue.status}</span></div>
+      <div><strong>Date Reported:</strong> ${issue.dateReported}</div>
+      <div><strong>Contact Email:</strong> ${issue.contactEmail}</div>
+      <div><strong>Related Booking ID:</strong> ${issue.bookingId || '—'}</div>
+      <div><strong>Room Number:</strong> ${issue.roomNumber || '—'}</div>
+      <div><strong>Attachment:</strong> ${issue.attachmentName || 'None'}</div>
+      <div><strong>Description:</strong><pre style="margin-top:6px; white-space:pre-wrap;">${issue.description}</pre></div>
+    </div>
+  `;
+  document.getElementById('modalBackdrop').style.display = 'flex';
+}
+
+function renderIssuesTable() {
+  const list = appState.issues || [];
+  const q = (document.getElementById('issueSearch').value || '').toLowerCase().trim();
+  const st = document.getElementById('issueStatusFilter').value;
+  const filtered = list.filter(i => {
+    if (st && i.status !== st) return false;
+    if (!q) return true;
+    return i.issueId.toLowerCase().includes(q)
+      || i.title.toLowerCase().includes(q)
+      || (i.bookingId && i.bookingId.toLowerCase().includes(q))
+      || (i.roomNumber && i.roomNumber.toLowerCase().includes(q));
+  });
+
+  document.getElementById('issuesBody').innerHTML = filtered.length === 0
+    ? '<tr><td colspan="7" style="color:var(--muted)">No reported issues match your filter.</td></tr>'
+    : filtered.map(i => `
+      <tr>
+        <td><strong>${i.issueId}</strong></td>
+        <td>${i.title}</td>
+        <td>${i.category}</td>
+        <td><span class="badge b-${i.priority}">${i.priority}</span></td>
+        <td>${i.dateReported}</td>
+        <td><span class="badge b-${i.status.replace(/\\s+/g,'')}">${i.status}</span></td>
+        <td><button class="btn btn-sm btn-sec" onclick="viewIssueDetails('${i.issueId}')">View Details</button></td>
+      </tr>
+    `).join('');
 }
 
 loadState();
